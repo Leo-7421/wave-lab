@@ -1,6 +1,6 @@
 {
   "name": "wave-lab",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "description": "Offline text-to-WAV acoustic communication workbench with independently verified BFSK decoding.",
   "private": true,
   "license": "MIT",

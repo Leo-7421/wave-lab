@@ -96,6 +96,7 @@
           <div><span>峰值 / RMS</span><strong id="capture-level">—</strong></div>
           <div><span>静音基准 SNR 估计</span><strong id="capture-snr">不可估计</strong></div>
         </div>
+        <a id="capture-download" class="button secondary capture-download" download="wave-lab-capture.wav" hidden>下载本次采集 WAV</a>
         <details class="technical-details"><summary>麦克风设置与诊断口径</summary><p id="capture-constraints"></p><p>SNR 使用同步后的活动帧均方功率减去前后静音窗均方功率估计；这是环境诊断值，不是校准仪器读数。1200/2200 Hz 曲线是各符号窗的 Goertzel 能量，不等同于 SNR。</p></details>
       </div>
     </section>

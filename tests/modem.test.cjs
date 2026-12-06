@@ -34,12 +34,21 @@ test('silence and unrelated noise never produce a successful message', () => {
   assert.throws(() => M.decode(new Float32Array(48000), 48000), /未找到/);
   assert.throws(() => M.decode(noise(96000), 48000), /未找到/);
 });
+test('decode errors report the best sync score without changing the no-sync message', () => {
+  let failure;
+  assert.throws(() => M.decode(new Float32Array(48000), 48000), error => { failure = error; return /未找到/.test(error.message); });
+  assert.equal(failure.code, 'NO_SYNC');
+  assert.equal(failure.bestSyncScore, 0);
+});
 test('payload tone substitution is caught by CRC, not displayed as text', () => {
   const a = audio('hello');
   // First payload bit of h (0x68) is zero. Replace its entire symbol with tone 1.
   const start = 5760 + (96 + 40) * 240;
   for (let i = 0; i < 240; i++) a.samples[start + i] = 0.65 * Math.sin(2 * Math.PI * 2200 * i / 48000);
-  assert.throws(() => M.decode(a.samples, 48000), /CRC/);
+  let failure;
+  assert.throws(() => M.decode(a.samples, 48000), error => { failure = error; return /CRC/.test(error.message); });
+  assert.equal(failure.code, 'CRC_FAILURE');
+  assert.ok(failure.bestSyncScore >= 0.82);
 });
 test('truncated payload reports failure rather than recovering a prefix', () => {
   const a = audio('这是一个被截断的消息');

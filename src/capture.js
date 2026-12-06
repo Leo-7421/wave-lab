@@ -80,7 +80,7 @@
     const secure = dependencies.isSecureContext !== undefined ? dependencies.isSecureContext : scope.isSecureContext;
     const localhost = protocol === 'http:' && isLocalhost(hostname);
     if (protocol === 'file:' || (!localhost && protocol !== 'https:') || secure === false) {
-      throw new Error('麦克风模式需要 HTTPS 或 localhost。文件双击模式仍可用于 v0.1 WAV 文件收发。');
+      throw new Error('麦克风模式需要 HTTPS 或 localhost。文件双击模式仍支持 WAV 文件收发。');
     }
     if (!mediaDevices || typeof mediaDevices.getUserMedia !== 'function') throw new Error('此浏览器不支持麦克风访问。');
     if (typeof AudioContextCtor !== 'function' || typeof AudioWorkletNodeCtor !== 'function') throw new Error('此浏览器不支持所需的 Web Audio/AudioWorklet 功能，请使用桌面 Edge 或 Chrome。');

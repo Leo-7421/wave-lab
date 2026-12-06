@@ -9,8 +9,8 @@
   let objectUrl = null;
   let receivedText = '';
   let captureSession = null;
+  let captureObjectUrl = null;
   let micBusy = false;
-  let loopbackSequence = 0;
   const pauseForPaint = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
   function updateInput() {
     const text = $('message').value;
@@ -79,7 +79,7 @@
     $('mic-disable').hidden = !enabled;
     const taskBusy = micBusy || receiving;
     $('mic-disable').disabled = taskBusy && !captureSession;
-    $('mic-test').disabled = !enabled || taskBusy || !transmission;
+    $('mic-test').disabled = !enabled || taskBusy || generating || !transmission;
     const text = $('message').value;
     const validMessage = text.trim().length > 0 && encoder.encode(text).length <= WLProtocol.MAX_BYTES;
     $('generate').disabled = generating || taskBusy || !validMessage;
@@ -96,20 +96,55 @@
     $('mic-settings').textContent = channel + ' · 浏览器请求关闭音频处理；实际设置：' + flags + '。系统/驱动增强不受网页约束控制。';
     $('capture-constraints').textContent = 'track.getSettings()：采样率 ' + (settings.sampleRate || '未知') + ' Hz，声道 ' + (settings.channelCount || '未知') + '，AEC ' + yesNo(settings.echoCancellation) + '，AGC ' + yesNo(settings.autoGainControl) + '，降噪 ' + yesNo(settings.noiseSuppression) + '。AudioWorklet 输出以 AudioContext.sampleRate=' + contextRate + ' Hz 解调。' + ((settings.echoCancellation === true || settings.autoGainControl === true || settings.noiseSuppression === true) ? ' 有浏览器音频处理仍开启；Windows 麦克风增强/驱动处理也可能改变信号。' : ' 设置未报告开启，但系统级增强仍可能影响信号。');
   }
-  function showCaptureDiagnostics(capture, result, diag, contextRate, trackSettings) {
+  function showCaptureDiagnostics(capture, diag) {
     $('mic-diagnostics').hidden = false;
     WLCapturePlot.waveform($('capture-waveform'), capture.samples, capture.sampleRate);
     WLCapturePlot.energy($('capture-energy'), diag.energyTrace);
     $('capture-duration').textContent = capture.duration.toFixed(2) + ' s';
-    describeTrack(trackSettings, contextRate);
+    describeTrack(capture.trackSettings, capture.sampleRate);
     $('capture-level').textContent = diag.peak.toFixed(3) + ' / ' + diag.rms.toFixed(3);
     $('capture-snr').textContent = diag.estimatedSnrDb === null ? '不可估计' : diag.estimatedSnrDb.toFixed(1) + ' dB';
+  }
+  function clearCaptureDownload() {
+    if (captureObjectUrl) URL.revokeObjectURL(captureObjectUrl);
+    captureObjectUrl = null;
+    $('capture-download').removeAttribute('href');
+    $('capture-download').hidden = true;
+  }
+  function prepareCaptureDownload(capture) {
+    const wav = WLWav.encode(capture.samples, capture.sampleRate);
+    captureObjectUrl = URL.createObjectURL(new Blob([wav], {type:'audio/wav'}));
+    $('capture-download').href = captureObjectUrl;
+    $('capture-download').hidden = false;
+  }
+  function loopbackFailureMessage(error, diag) {
+    const score = Number.isFinite(error.bestSyncScore)
+      ? '最高同步分 ' + (error.bestSyncScore * 100).toFixed(1) + '%（同步阈值 ' + Math.round(WLModem.SYNC_THRESHOLD * 100) + '%）。'
+      : '';
+    const reason = error.code === 'NO_SYNC' ? '录音中未找到完整的消息同步序列。'
+      : error.code === 'CRC_FAILURE' ? '已找到同步序列，但数据帧未通过 CRC 校验。'
+        : (error.message || '回环失败。');
+    let nextStep = '';
+    if (error.code === 'NO_SYNC') nextStep = '请确认声音从扬声器播放，并检查音量、麦克风位置及系统音频增强。';
+    if (error.code === 'CRC_FAILURE') nextStep = '请保持正常播放速度，减小环境噪声后重试。';
+    const level = diag ? '峰值/RMS ' + diag.peak.toFixed(3) + ' / ' + diag.rms.toFixed(3) + '。' : '';
+    return [reason, score, level, nextStep].filter(Boolean).join(' ');
+  }
+  function clearCaptureDiagnostics() {
+    $('mic-diagnostics').hidden = true;
+    clearCaptureDownload();
   }
   async function enableMic() {
     if (captureSession || micBusy) return;
     micBusy = true; micControls(); setMicStatus('正在请求麦克风权限…','busy');
     try {
-      captureSession = await WLCapture.requestPermission({onEnded:() => {captureSession=null; micControls(); $('mic-diagnostics').hidden=true; setMicStatus('麦克风连接已中断，请重新启用。','error');}});
+      captureSession = await WLCapture.requestPermission({onEnded:() => {
+        captureSession = null;
+        micBusy = false;
+        clearCaptureDiagnostics();
+        micControls();
+        setMicStatus('麦克风连接已中断，请重新启用。', 'error');
+      }});
       describeTrack(captureSession.trackSettings, captureSession.contextSampleRate);
       setMicStatus('麦克风已启用。扬声器应可听见；先生成消息，再运行回环测试。','success');
     } catch (error) {
@@ -120,28 +155,30 @@
     if (micBusy && !captureSession) return;
     micBusy = true; micControls();
     const current = captureSession; captureSession = null;
+    clearCaptureDiagnostics();
     if (current) await current.dispose();
-    $('mic-diagnostics').hidden = true;
     setMicStatus('麦克风已关闭。本机录音数据已清除。','idle');
     micBusy = false; micControls();
   }
   async function runLoopback() {
-    if (!captureSession || !captureSession.enabled || !transmission || micBusy) return;
-    micBusy = true; const sequence = ++loopbackSequence; micControls();
-    $('mic-disable').disabled = false;
-    $('mic-diagnostics').hidden = true;
+    if (!captureSession || !captureSession.enabled || !transmission || micBusy || generating || receiving) return;
+    const session = captureSession;
+    micBusy = true;
+    clearCaptureDiagnostics();
+    receivedText = '';
     $('received-text').textContent = ''; $('receive-meta').textContent = ''; $('receive-result').hidden = true;
-    setReceiveState('busy'); $('receive-status').textContent = '';
+    setReceiveState('idle'); $('receive-status').textContent = '';
     setMicStatus('开始捕获麦克风 PCM；300 ms 后播放，结束后再录 500 ms…','busy');
     let captured = null;
     try {
       await pauseForPaint();
-      const capture = await captureSession.runLoopback(transmission.samples, transmission.sampleRate, {preRollMs:300,postRollMs:500,maxSeconds:15,playbackGain:Number($('playback-volume').value)});
+      if (captureSession !== session) return;
+      const capture = await session.runLoopback(transmission.samples, transmission.sampleRate, {preRollMs:300,postRollMs:500,maxSeconds:15,playbackGain:Number($('playback-volume').value)});
+      if (captureSession !== session) return;
       captured = capture;
       const decoded = WLModem.decode(capture.samples, capture.sampleRate);
       const diag = WLModem.diagnose(capture.samples, capture.sampleRate, decoded);
-      if (sequence !== loopbackSequence) return;
-      showCaptureDiagnostics(capture, decoded, diag, captureSession.contextSampleRate, capture.trackSettings);
+      showCaptureDiagnostics(capture, diag);
       const txBytes = encoder.encode(transmission.original);
       const rxBytes = encoder.encode(decoded.text);
       const identical = txBytes.length === rxBytes.length && txBytes.every((byte,i)=>byte===rxBytes[i]);
@@ -153,30 +190,31 @@
       $('receive-status').textContent = identical ? '真实麦克风回环成功：恢复文本与发送文本逐字节一致。' : '消息已通过 CRC，但与当前发送文本不同；请确认期间未更改消息。';
       setMicStatus(identical ? '回环成功。结果来自麦克风捕获的 PCM 样本。' : '收到有效帧，但发送和接收文本不同。', identical ? 'success' : 'error');
     } catch (error) {
-      if (sequence !== loopbackSequence) return;
-      receivedText = ''; $('received-text').textContent = ''; $('receive-meta').textContent = ''; $('receive-result').hidden = true;
-      if (captured) {
-        $('mic-diagnostics').hidden = false;
-        const diag = WLModem.diagnose(captured.samples, captured.sampleRate);
-        WLCapturePlot.waveform($('capture-waveform'), captured.samples, captured.sampleRate);
-        WLCapturePlot.energy($('capture-energy'), diag.energyTrace);
-        $('capture-duration').textContent = captured.duration.toFixed(2) + ' s';
-        describeTrack(captured.trackSettings, captured.sampleRate);
-        $('capture-level').textContent = diag.peak.toFixed(3) + ' / ' + diag.rms.toFixed(3);
-        $('capture-snr').textContent = '不可估计';
-      } else { $('mic-diagnostics').hidden = true; }
-      setReceiveState('error'); $('receive-status').textContent = '';
-      const message = error.message || '回环失败，请检查麦克风和扬声器设置。';
-      setMicStatus(message + ' 波形可能为静音或没有完整同步帧。可查看 Windows 麦克风增强设置。','error');
+      if (captureSession !== session) return;
+      let message = loopbackFailureMessage(error, null);
+      if (captured?.samples.length) {
+        try {
+          const diag = WLModem.diagnose(captured.samples, captured.sampleRate);
+          showCaptureDiagnostics(captured, diag);
+          message = loopbackFailureMessage(error, diag);
+          prepareCaptureDownload(captured);
+        } catch (_) {
+          message += ' 本次采集无法导出。';
+        }
+      }
+      setMicStatus(message, 'error');
     } finally {
-      if (sequence === loopbackSequence) { micBusy = false; micControls(); }
+      if (captureSession === session) { micBusy = false; micControls(); }
     }
   }
   $('mic-enable').addEventListener('click', enableMic);
   $('mic-disable').addEventListener('click', disableMic);
   $('mic-test').addEventListener('click', runLoopback);
   $('playback-volume').addEventListener('input', () => { $('playback-volume-value').textContent = Math.round(Number($('playback-volume').value)*100) + '%'; });
-  window.addEventListener('pagehide', () => { if (captureSession) void captureSession.dispose(); if (objectUrl) URL.revokeObjectURL(objectUrl); });
+  window.addEventListener('pagehide', event => {
+    if (captureSession) void disableMic();
+    if (!event.persisted && objectUrl) URL.revokeObjectURL(objectUrl);
+  });
   function setReceiveState(state) {
     receiving = state === 'busy';
     $('receive-panel').dataset.state = state;
@@ -254,7 +292,6 @@
   }
   $('view-full').addEventListener('click', () => setDetail(false));
   $('view-detail').addEventListener('click', () => setDetail(true));
-  window.addEventListener('pagehide', () => {if (objectUrl) URL.revokeObjectURL(objectUrl);});
   updateInput();
   micControls();
 })();

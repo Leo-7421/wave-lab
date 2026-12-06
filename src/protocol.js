@@ -36,7 +36,11 @@
     const size = frame[3] * 256 + frame[4];
     if (size < 1 || size > MAX_BYTES || frame.length !== size + 9) throw new Error('数据帧长度异常或内容不完整。');
     const crc = new DataView(frame.buffer, frame.byteOffset, frame.byteLength).getUint32(frame.length - 4);
-    if (crc32(frame.subarray(0, -4)) !== crc) throw new Error('CRC 校验失败：音频中的消息已损坏，请使用完整的原始音频重试。');
+    if (crc32(frame.subarray(0, -4)) !== crc) {
+      const error = new Error('CRC 校验失败：音频中的消息已损坏，请使用完整的原始音频重试。');
+      error.code = 'CRC_FAILURE';
+      throw error;
+    }
     let text;
     try { text = decoder.decode(frame.subarray(5, -4)); }
     catch (_) { throw new Error('消息不是有效的 UTF-8 文本。'); }

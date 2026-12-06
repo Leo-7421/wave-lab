@@ -8,6 +8,7 @@
   const BIT_RATE = 200;
   const TONES = Object.freeze([1200, 2200]);
   const GUARD_SECONDS = 0.12;
+  const SYNC_THRESHOLD = 0.82;
   const PREFIX = Uint8Array.from([0xaa, 0xaa, 0xaa, 0xaa, 0xd3, 0x91, 0x5a, 0xc7, 0x2e, 0xb4, 0x68, 0x0f]);
   function toBits(bytes) {
     const bits = new Uint8Array(bytes.length * 8);
@@ -33,13 +34,19 @@
       byteLength: result.byteLength, crc: result.crc };
   }
   function decode(samples, sampleRate) {
+    const decodeError = (message, code, bestSyncScore = null) => {
+      const error = new Error(message);
+      error.code = code;
+      if (Number.isFinite(bestSyncScore)) error.bestSyncScore = bestSyncScore;
+      return error;
+    };
     if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 96000) throw new Error('采样率需在 8000–96000 Hz 之间。');
     if (!samples || samples.length > sampleRate * 30) throw new Error('音频不能超过 30 秒。');
     for (let i = 0; i < samples.length; i++) if (!Number.isFinite(samples[i])) throw new Error('音频包含无效的样本数值。');
     const sps = sampleRate / BIT_RATE;
     const phases = 8;
     const hops = Math.max(0, Math.floor((samples.length - Math.ceil(sps)) / (sps / phases)) + 1);
-    if (hops < prefixBits.length * phases) throw new Error('未找到完整的 Wave Lab 同步序列，音频可能过短。');
+    if (hops < prefixBits.length * phases) throw decodeError('未找到完整的 Wave Lab 同步序列，音频可能过短。', 'NO_SYNC');
     const c0 = 2 * Math.cos(2 * Math.PI * TONES[0] / sampleRate);
     const c1 = 2 * Math.cos(2 * Math.PI * TONES[1] / sampleRate);
     const decisions = new Float32Array(hops);
@@ -58,20 +65,22 @@
       decisions[h] = (p1 - p0) / (p1 + p0 + 1e-14);
     }
     const candidates = [];
+    let bestSyncScore = -Infinity;
     const last = hops - (prefixBits.length - 1) * phases;
     for (let h = 0; h < last; h++) {
       let score = 0;
       for (let k = 0; k < prefixBits.length; k++) score += decisions[h + k * phases] * (prefixBits[k] ? 1 : -1);
       score /= prefixBits.length;
-      if (score >= 0.82) candidates.push({ h, score });
+      if (score > bestSyncScore) bestSyncScore = score;
+      if (score >= SYNC_THRESHOLD) candidates.push({ h, score });
     }
-    if (!candidates.length) throw new Error('未找到 Wave Lab 消息。请导入本项目生成的完整 WAV 音频。');
+    if (!candidates.length) throw decodeError('未找到 Wave Lab 消息。请导入本项目生成的完整 WAV 音频。', 'NO_SYNC', bestSyncScore);
     candidates.sort((a, b) => b.score - a.score || a.h - b.h);
     function bytesAt(h, count) {
       const bytes = new Uint8Array(count);
       for (let i = 0; i < count * 8; i++) {
         const index = h + i * phases;
-        if (index >= decisions.length) throw new Error('已找到同步序列，但消息被截断，数据不完整。');
+        if (index >= decisions.length) throw decodeError('已找到同步序列，但消息被截断，数据不完整。', 'TRUNCATED_FRAME');
         bytes[i >>> 3] |= (decisions[index] > 0 ? 1 : 0) << (7 - (i & 7));
       }
       return bytes;
@@ -82,16 +91,20 @@
       try {
         const head = bytesAt(dataHop, 5);
         if (head[0] !== 0x57 || head[1] !== 0x4c) continue;
-        if (head[2] !== 1) { frameError ||= new Error('暂不支持这个协议版本。'); continue; }
+        if (head[2] !== 1) { frameError ||= decodeError('暂不支持这个协议版本。', 'UNSUPPORTED_PROTOCOL'); continue; }
         const size = head[3] * 256 + head[4];
-        if (!size || size > Protocol.MAX_BYTES) { frameError ||= new Error('消息长度异常，音频可能已损坏。'); continue; }
+        if (!size || size > Protocol.MAX_BYTES) { frameError ||= decodeError('消息长度异常，音频可能已损坏。', 'INVALID_LENGTH'); continue; }
         const frame = bytesAt(dataHop, size + 9);
         const result = Protocol.decode(frame);
         return { ...result, syncScore:candidate.score, startSeconds: candidate.h * sps / phases / sampleRate,
           duration: (prefixBits.length + frame.length * 8) / BIT_RATE };
       } catch (error) { frameError ||= error; }
     }
-    throw frameError || new Error('同步序列已找到，但未能恢复有效的数据帧。');
+    throw decodeError(
+      frameError?.message || '同步序列已找到，但未能恢复有效的数据帧。',
+      frameError?.code || 'INVALID_FRAME',
+      bestSyncScore
+    );
   }
   function diagnose(samples, sampleRate, decodeResult = null) {
     if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 96000) throw new Error('采样率需在 8000–96000 Hz 之间。');
@@ -149,5 +162,5 @@
     }
     return { peak, rms, clippedFraction, energyTrace, estimatedSnrDb };
   }
-  return Object.freeze({ SAMPLE_RATE, BIT_RATE, TONES, GUARD_SECONDS, encode, decode, diagnose });
+  return Object.freeze({ SAMPLE_RATE, BIT_RATE, TONES, GUARD_SECONDS, SYNC_THRESHOLD, encode, decode, diagnose });
 });
