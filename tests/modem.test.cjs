@@ -12,7 +12,7 @@ function noise(length) {
 }
 test('recovers actual PCM audio for Chinese, emoji, multiline and maximum-size payloads', () => {
   for (const text of ['你好，世界！🌊', 'Wave Lab\n声学通信', 'A'.repeat(256)]) {
-    const a = audio(text); assert.equal(M.decode(a.samples, a.sampleRate).text, text);
+    const a = audio(text); const result=M.decode(a.samples, a.sampleRate); assert.equal(result.text, text); assert.ok(result.syncScore >= 0.82 && result.syncScore <= 1);
   }
 });
 test('locates a frame after arbitrary leading silence, with attenuation and polarity inversion', () => {
@@ -49,4 +49,55 @@ test('rejects nonfinite samples and unbounded direct decoder input', () => {
   const a = new Float32Array(48000); a[200] = NaN;
   assert.throws(() => M.decode(a, 48000), /无效/);
   assert.throws(() => M.decode(new Float32Array(48000 * 31), 48000), /30/);
+});
+test('reports capture peak and RMS from real sample values', () => {
+  const d = M.diagnose(Float32Array.from([-1, 1, 0, 0]), 48000);
+  assert.equal(d.peak, 1);
+  assert.ok(Math.abs(d.rms - Math.sqrt(0.5)) < 1e-12);
+  assert.equal(d.estimatedSnrDb, null);
+});
+test('per-symbol energy is larger at the transmitted BFSK tone', () => {
+  const sampleRate = 48000;
+  const at1200 = Float32Array.from({length:240}, (_, i) => 0.5 * Math.sin(2 * Math.PI * 1200 * i / sampleRate));
+  const at2200 = Float32Array.from({length:240}, (_, i) => 0.5 * Math.sin(2 * Math.PI * 2200 * i / sampleRate));
+  const low = M.diagnose(at1200, sampleRate).energyTrace[0];
+  const high = M.diagnose(at2200, sampleRate).energyTrace[0];
+  assert.ok(low.e1200 > low.e2200 * 100);
+  assert.ok(high.e2200 > high.e1200 * 100);
+});
+test('estimates known guard-referenced broadband SNR without clipping the capture', () => {
+  const sampleRate = 48000;
+  const encoded = M.encode('SNR 🌊');
+  const pre = Math.round(sampleRate * 0.3);
+  const post = Math.round(sampleRate * 0.5);
+  const signalScale = 0.4;
+  const signalPower = (0.65 * signalScale) ** 2 / 2;
+  const sigma = Math.sqrt(signalPower / 10);
+  const samples = new Float32Array(pre + encoded.samples.length + post);
+  let state = 0x5eed1234;
+  for (let i = 0; i < samples.length; i++) {
+    state ^= state << 13; state ^= state >>> 17; state ^= state << 5;
+    const uniform = (state >>> 0) / 0x100000000;
+    const noise = (uniform - 0.5) * Math.sqrt(12) * sigma;
+    const sourceIndex = i - pre;
+    const tone = sourceIndex >= 0 && sourceIndex < encoded.samples.length ? encoded.samples[sourceIndex] * signalScale : 0;
+    samples[i] = tone + noise;
+  }
+  const decoded = M.decode(samples, sampleRate);
+  assert.equal(decoded.text, 'SNR 🌊');
+  const d = M.diagnose(samples, sampleRate, decoded);
+  assert.ok(Math.abs(d.estimatedSnrDb - 10) < 1, `estimated ${d.estimatedSnrDb} dB`);
+  assert.equal(d.clippedFraction, 0);
+});
+test('does not estimate SNR when there is no synchronized frame or when capture clips', () => {
+  const silence = M.diagnose(new Float32Array(48000), 48000);
+  assert.equal(silence.estimatedSnrDb, null);
+  const encoded = M.encode('clip test');
+  const padded = new Float32Array(14400 + encoded.samples.length + 24000);
+  padded.set(encoded.samples, 14400);
+  const result = M.decode(padded, 48000);
+  for (let i = 0; i < Math.floor(padded.length * 0.01); i++) padded[i] = 1;
+  const d = M.diagnose(padded, 48000, result);
+  assert.ok(d.clippedFraction > 0.001);
+  assert.equal(d.estimatedSnrDb, null);
 });

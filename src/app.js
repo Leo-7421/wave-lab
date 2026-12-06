@@ -8,6 +8,9 @@
   let receiving = false;
   let objectUrl = null;
   let receivedText = '';
+  let captureSession = null;
+  let micBusy = false;
+  let loopbackSequence = 0;
   const pauseForPaint = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
   function updateInput() {
     const text = $('message').value;
@@ -20,6 +23,7 @@
     $('duration-estimate').textContent = valid ? '预计 ' + ((12 + 9 + bytes) * 8 / WLModem.BIT_RATE + 0.24).toFixed(2) + ' s' : '';
     $('generate').disabled = !valid || generating;
     $('receive-generated').disabled = !transmission || generating || receiving;
+    micControls();
     if (transmission && !generating) {
       const changed = text !== transmission.original;
       $('send-status').className = 'status-text' + (changed ? '' : ' success');
@@ -27,7 +31,7 @@
     }
   }
   async function generate() {
-    if (generating) return;
+    if (generating || micBusy) return;
     generating = true;
     const text = $('message').value;
     updateInput();
@@ -62,13 +66,125 @@
     }
   }
   function unit(text) {const small = document.createElement('small'); small.textContent = text; return small;}
+  function setMicStatus(text, state='idle') {
+    const panel = $('loopback-panel');
+    if (panel) panel.dataset.state = state;
+    $('mic-status').textContent = text;
+    $('mic-status').className = 'status-text' + (state === 'error' ? ' error' : state === 'success' ? ' success' : '');
+  }
+  function micControls() {
+    const enabled = Boolean(captureSession && captureSession.enabled);
+    $('mic-enable').hidden = enabled;
+    $('mic-enable').disabled = micBusy;
+    $('mic-disable').hidden = !enabled;
+    const taskBusy = micBusy || receiving;
+    $('mic-disable').disabled = taskBusy && !captureSession;
+    $('mic-test').disabled = !enabled || taskBusy || !transmission;
+    const text = $('message').value;
+    const validMessage = text.trim().length > 0 && encoder.encode(text).length <= WLProtocol.MAX_BYTES;
+    $('generate').disabled = generating || taskBusy || !validMessage;
+    $('receive-generated').disabled = !transmission || generating || taskBusy;
+    $('choose-file').disabled = taskBusy;
+    $('wav-file').disabled = taskBusy;
+  }
+  function describeTrack(settings, contextRate) {
+    const yesNo = value => value === true ? '开' : value === false ? '关' : '未知';
+    $('capture-context-rate').replaceChildren(document.createTextNode((contextRate / 1000).toFixed(1)), unit('kHz'));
+    $('capture-track-rate').replaceChildren(document.createTextNode(Number.isFinite(settings.sampleRate) ? (settings.sampleRate / 1000).toFixed(1) : '未知'), ...(Number.isFinite(settings.sampleRate) ? [unit('kHz')] : []));
+    const channel = Number.isFinite(settings.channelCount) ? settings.channelCount + ' 声道' : '声道未知';
+    const flags = 'AEC ' + yesNo(settings.echoCancellation) + ' · AGC ' + yesNo(settings.autoGainControl) + ' · 降噪 ' + yesNo(settings.noiseSuppression);
+    $('mic-settings').textContent = channel + ' · 浏览器请求关闭音频处理；实际设置：' + flags + '。系统/驱动增强不受网页约束控制。';
+    $('capture-constraints').textContent = 'track.getSettings()：采样率 ' + (settings.sampleRate || '未知') + ' Hz，声道 ' + (settings.channelCount || '未知') + '，AEC ' + yesNo(settings.echoCancellation) + '，AGC ' + yesNo(settings.autoGainControl) + '，降噪 ' + yesNo(settings.noiseSuppression) + '。AudioWorklet 输出以 AudioContext.sampleRate=' + contextRate + ' Hz 解调。' + ((settings.echoCancellation === true || settings.autoGainControl === true || settings.noiseSuppression === true) ? ' 有浏览器音频处理仍开启；Windows 麦克风增强/驱动处理也可能改变信号。' : ' 设置未报告开启，但系统级增强仍可能影响信号。');
+  }
+  function showCaptureDiagnostics(capture, result, diag, contextRate, trackSettings) {
+    $('mic-diagnostics').hidden = false;
+    WLCapturePlot.waveform($('capture-waveform'), capture.samples, capture.sampleRate);
+    WLCapturePlot.energy($('capture-energy'), diag.energyTrace);
+    $('capture-duration').textContent = capture.duration.toFixed(2) + ' s';
+    describeTrack(trackSettings, contextRate);
+    $('capture-level').textContent = diag.peak.toFixed(3) + ' / ' + diag.rms.toFixed(3);
+    $('capture-snr').textContent = diag.estimatedSnrDb === null ? '不可估计' : diag.estimatedSnrDb.toFixed(1) + ' dB';
+  }
+  async function enableMic() {
+    if (captureSession || micBusy) return;
+    micBusy = true; micControls(); setMicStatus('正在请求麦克风权限…','busy');
+    try {
+      captureSession = await WLCapture.requestPermission({onEnded:() => {captureSession=null; micControls(); $('mic-diagnostics').hidden=true; setMicStatus('麦克风连接已中断，请重新启用。','error');}});
+      describeTrack(captureSession.trackSettings, captureSession.contextSampleRate);
+      setMicStatus('麦克风已启用。扬声器应可听见；先生成消息，再运行回环测试。','success');
+    } catch (error) {
+      setMicStatus(error.message || '麦克风启用失败。', 'error');
+    } finally { micBusy = false; micControls(); }
+  }
+  async function disableMic() {
+    if (micBusy && !captureSession) return;
+    micBusy = true; micControls();
+    const current = captureSession; captureSession = null;
+    if (current) await current.dispose();
+    $('mic-diagnostics').hidden = true;
+    setMicStatus('麦克风已关闭。本机录音数据已清除。','idle');
+    micBusy = false; micControls();
+  }
+  async function runLoopback() {
+    if (!captureSession || !captureSession.enabled || !transmission || micBusy) return;
+    micBusy = true; const sequence = ++loopbackSequence; micControls();
+    $('mic-disable').disabled = false;
+    $('mic-diagnostics').hidden = true;
+    $('received-text').textContent = ''; $('receive-meta').textContent = ''; $('receive-result').hidden = true;
+    setReceiveState('busy'); $('receive-status').textContent = '';
+    setMicStatus('开始捕获麦克风 PCM；300 ms 后播放，结束后再录 500 ms…','busy');
+    let captured = null;
+    try {
+      await pauseForPaint();
+      const capture = await captureSession.runLoopback(transmission.samples, transmission.sampleRate, {preRollMs:300,postRollMs:500,maxSeconds:15,playbackGain:Number($('playback-volume').value)});
+      captured = capture;
+      const decoded = WLModem.decode(capture.samples, capture.sampleRate);
+      const diag = WLModem.diagnose(capture.samples, capture.sampleRate, decoded);
+      if (sequence !== loopbackSequence) return;
+      showCaptureDiagnostics(capture, decoded, diag, captureSession.contextSampleRate, capture.trackSettings);
+      const txBytes = encoder.encode(transmission.original);
+      const rxBytes = encoder.encode(decoded.text);
+      const identical = txBytes.length === rxBytes.length && txBytes.every((byte,i)=>byte===rxBytes[i]);
+      receivedText = decoded.text;
+      $('received-text').textContent = decoded.text;
+      $('receive-meta').textContent = decoded.byteLength + ' bytes · CRC ' + decoded.crc + ' · 捕获 ' + (capture.sampleRate/1000).toFixed(1) + ' kHz · 同步 ' + (decoded.syncScore*100).toFixed(1) + '%';
+      $('receive-result').hidden = false;
+      setReceiveState('success');
+      $('receive-status').textContent = identical ? '真实麦克风回环成功：恢复文本与发送文本逐字节一致。' : '消息已通过 CRC，但与当前发送文本不同；请确认期间未更改消息。';
+      setMicStatus(identical ? '回环成功。结果来自麦克风捕获的 PCM 样本。' : '收到有效帧，但发送和接收文本不同。', identical ? 'success' : 'error');
+    } catch (error) {
+      if (sequence !== loopbackSequence) return;
+      receivedText = ''; $('received-text').textContent = ''; $('receive-meta').textContent = ''; $('receive-result').hidden = true;
+      if (captured) {
+        $('mic-diagnostics').hidden = false;
+        const diag = WLModem.diagnose(captured.samples, captured.sampleRate);
+        WLCapturePlot.waveform($('capture-waveform'), captured.samples, captured.sampleRate);
+        WLCapturePlot.energy($('capture-energy'), diag.energyTrace);
+        $('capture-duration').textContent = captured.duration.toFixed(2) + ' s';
+        describeTrack(captured.trackSettings, captured.sampleRate);
+        $('capture-level').textContent = diag.peak.toFixed(3) + ' / ' + diag.rms.toFixed(3);
+        $('capture-snr').textContent = '不可估计';
+      } else { $('mic-diagnostics').hidden = true; }
+      setReceiveState('error'); $('receive-status').textContent = '';
+      const message = error.message || '回环失败，请检查麦克风和扬声器设置。';
+      setMicStatus(message + ' 波形可能为静音或没有完整同步帧。可查看 Windows 麦克风增强设置。','error');
+    } finally {
+      if (sequence === loopbackSequence) { micBusy = false; micControls(); }
+    }
+  }
+  $('mic-enable').addEventListener('click', enableMic);
+  $('mic-disable').addEventListener('click', disableMic);
+  $('mic-test').addEventListener('click', runLoopback);
+  $('playback-volume').addEventListener('input', () => { $('playback-volume-value').textContent = Math.round(Number($('playback-volume').value)*100) + '%'; });
+  window.addEventListener('pagehide', () => { if (captureSession) void captureSession.dispose(); if (objectUrl) URL.revokeObjectURL(objectUrl); });
   function setReceiveState(state) {
     receiving = state === 'busy';
     $('receive-panel').dataset.state = state;
     $('receive-feedback').setAttribute('aria-busy', String(receiving));
     $('choose-file').disabled = receiving;
     $('wav-file').disabled = receiving;
-    $('receive-generated').disabled = receiving || generating || !transmission;
+    $('receive-generated').disabled = receiving || generating || micBusy || !transmission;
+    micControls();
   }
   async function receive(bufferProvider, filename) {
     if (receiving) return;
@@ -95,7 +211,7 @@
     }
   }
   function loadFile(file) {
-    if (!file || receiving) return;
+    if (!file || receiving || micBusy) return;
     receive(async () => {
       if (file.size > WLWav.MAX_FILE_BYTES) throw new Error('WAV 文件不能超过 16 MiB，请选择更小的文件。');
       return file.arrayBuffer();
@@ -140,4 +256,5 @@
   $('view-detail').addEventListener('click', () => setDetail(true));
   window.addEventListener('pagehide', () => {if (objectUrl) URL.revokeObjectURL(objectUrl);});
   updateInput();
+  micControls();
 })();

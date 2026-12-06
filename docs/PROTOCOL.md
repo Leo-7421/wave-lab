@@ -57,3 +57,12 @@ CRC 碰撞在理论上存在；通过 CRC 不等于加密安全、数字签名�
 - 接收结果必须由 PCM 样本得出。WAV 不包含承载原文的自定义元数据块。
 
 CRC、BFSK、Goertzel 和 RIFF 均为已有方法/格式，本项目的贡献在于组合、实现、界面和可重复验证，不主张发明这些算法。
+
+
+## v0.2 浏览器声学回环
+
+v0.2 不改变上述 v1 数据帧、1200/2200 Hz 音调和 200 bit/s 线路格式。通过 HTTPS 或 localhost 用户显式授权后，浏览器请求关闭 `echoCancellation`、`autoGainControl`、`noiseSuppression`；这些设置是浏览器层请求，不代表操作系统或硬件 DSP 已关闭。
+
+AudioWorklet 将输入通道平均成单声道 Float32 PCM，仅在测试期间写入内存缓冲。每次回环从 `AudioContext.sampleRate` 生成接收样本时间轴，不将 `MediaStreamTrack.getSettings().sampleRate` 冒充 Web Audio 图采样率。发送 PCM 通过 AudioBufferSourceNode 排程于同一 AudioContext 当前时间 + 300 ms；等待播放结束后再捕获 500 ms。单次采集最长 15 秒。每次结束清除 PCM 缓冲；显式授权仍保持到用户关闭麦克风。
+
+诊断波形是本次麦克风捕获；1200/2200 Hz 曲线显示 Goertzel 频点窗能量，非 SNR。静音基准 SNR 估计使用同步帧活动窗均方功率 `Pactive` 与排除消息前后各 120 ms 的静音参考窗均方功率 `Pnoise`：`10 log10(max(Pactive-Pnoise,1e-12)/max(Pnoise,1e-12)) dB`。估计受 AEC、AGC、噪声抑制及非平稳背景噪声影响；未同步、削顶、参考窗不足或噪声功率过低时不报告数值。此值供排障，不是校准的声学测量。

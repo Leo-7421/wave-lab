@@ -87,11 +87,67 @@
         if (!size || size > Protocol.MAX_BYTES) { frameError ||= new Error('消息长度异常，音频可能已损坏。'); continue; }
         const frame = bytesAt(dataHop, size + 9);
         const result = Protocol.decode(frame);
-        return { ...result, startSeconds: candidate.h * sps / phases / sampleRate,
+        return { ...result, syncScore:candidate.score, startSeconds: candidate.h * sps / phases / sampleRate,
           duration: (prefixBits.length + frame.length * 8) / BIT_RATE };
       } catch (error) { frameError ||= error; }
     }
     throw frameError || new Error('同步序列已找到，但未能恢复有效的数据帧。');
   }
-  return Object.freeze({ SAMPLE_RATE, BIT_RATE, TONES, GUARD_SECONDS, encode, decode });
+  function diagnose(samples, sampleRate, decodeResult = null) {
+    if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 96000) throw new Error('采样率需在 8000–96000 Hz 之间。');
+    if (!samples || samples.length > sampleRate * 30) throw new Error('音频不能超过 30 秒。');
+    if (!samples.length) throw new Error('音频没有样本。');
+    let peak = 0, squareSum = 0, clipped = 0;
+    for (let i = 0; i < samples.length; i++) {
+      const value = samples[i];
+      if (!Number.isFinite(value)) throw new Error('音频包含无效的样本数值。');
+      const magnitude = Math.abs(value);
+      if (magnitude > peak) peak = magnitude;
+      if (magnitude >= 0.999) clipped++;
+      squareSum += value * value;
+    }
+    const rms = Math.sqrt(squareSum / samples.length);
+    const clippedFraction = clipped / samples.length;
+    const samplesPerSymbol = sampleRate / BIT_RATE;
+    const coeff0 = 2 * Math.cos(2 * Math.PI * TONES[0] / sampleRate);
+    const coeff1 = 2 * Math.cos(2 * Math.PI * TONES[1] / sampleRate);
+    const energyTrace = [];
+    for (let symbol = 0; ; symbol++) {
+      const start = Math.round(symbol * samplesPerSymbol);
+      const end = Math.round((symbol + 1) * samplesPerSymbol);
+      if (end > samples.length || end <= start) break;
+      let q10 = 0, q20 = 0, q11 = 0, q21 = 0;
+      for (let i = start; i < end; i++) {
+        const value = samples[i];
+        const next0 = value + coeff0 * q10 - q20; q20 = q10; q10 = next0;
+        const next1 = value + coeff1 * q11 - q21; q21 = q11; q11 = next1;
+      }
+      const length = end - start;
+      const e1200 = Math.max(0, q10 * q10 + q20 * q20 - coeff0 * q10 * q20) / (length * length);
+      const e2200 = Math.max(0, q11 * q11 + q21 * q21 - coeff1 * q11 * q21) / (length * length);
+      energyTrace.push({ timeSeconds: (start + end) / (2 * sampleRate), e1200, e2200 });
+    }
+    let estimatedSnrDb = null;
+    if (decodeResult && Number.isFinite(decodeResult.startSeconds) && Number.isFinite(decodeResult.duration) &&
+        decodeResult.startSeconds >= 0 && decodeResult.duration > 0 && clippedFraction <= 0.001) {
+      const frameStart = Math.round(decodeResult.startSeconds * sampleRate);
+      const frameEnd = Math.round((decodeResult.startSeconds + decodeResult.duration) * sampleRate);
+      const leadingEnd = Math.max(0, Math.round((decodeResult.startSeconds - GUARD_SECONDS) * sampleRate));
+      const trailingStart = Math.min(samples.length, Math.round((decodeResult.startSeconds + decodeResult.duration + GUARD_SECONDS) * sampleRate));
+      const activeCount = Math.max(0, frameEnd - frameStart);
+      const noiseRanges = [[0, leadingEnd], [trailingStart, samples.length]];
+      const noiseCount = noiseRanges.reduce((total, [start, end]) => total + Math.max(0, end - start), 0);
+      if (activeCount >= sampleRate * 0.1 && noiseCount >= sampleRate * 0.05) {
+        let activeSquares = 0, noiseSquares = 0;
+        for (let i = frameStart; i < frameEnd && i < samples.length; i++) activeSquares += samples[i] * samples[i];
+        for (const [start, end] of noiseRanges) for (let i = start; i < end; i++) noiseSquares += samples[i] * samples[i];
+        const pActive = activeSquares / activeCount;
+        const pNoise = noiseSquares / noiseCount;
+        const signalPower = pActive - pNoise;
+        if (pNoise > 1e-12 && signalPower > 1e-12) estimatedSnrDb = 10 * Math.log10(signalPower / pNoise);
+      }
+    }
+    return { peak, rms, clippedFraction, energyTrace, estimatedSnrDb };
+  }
+  return Object.freeze({ SAMPLE_RATE, BIT_RATE, TONES, GUARD_SECONDS, encode, decode, diagnose });
 });

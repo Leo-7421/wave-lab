@@ -1,13 +1,14 @@
 {
   "name": "wave-lab",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Offline text-to-WAV acoustic communication workbench with independently verified BFSK decoding.",
   "private": true,
   "license": "MIT",
   "engines": { "node": ">=20" },
   "scripts": {
     "test": "node --test tests/*.test.cjs",
-    "test:browser": "node tests/browser-smoke.cjs",
+    "test:browser": "node tests/browser-smoke.cjs && node tests/browser-mic-smoke.cjs",
     "example": "node tools/generate-example.cjs"
   }
 }
+
