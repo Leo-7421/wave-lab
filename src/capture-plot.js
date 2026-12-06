@@ -6,7 +6,7 @@
     const left=32,right=w-8,top=8,bottom=h-20;
     context.setTransform(dpr,0,0,dpr,0,0);
     context.clearRect(0,0,w,h);
-    context.font='8px Consolas, monospace';
+    context.font=(root.innerWidth<=620?'10px':'9px')+' Consolas, monospace';
     context.strokeStyle=color;context.lineWidth=1;
     for(let i=0;i<=4;i++){
       const y=top+(bottom-top)*i/4;
@@ -15,7 +15,7 @@
     for(let i=0;i<=4;i++){
       const x=left+(right-left)*i/4;
       context.beginPath();context.moveTo(x,top);context.lineTo(x,bottom);context.stroke();
-      if(labels){context.fillStyle='#98a38e';context.textAlign=i===0?'left':i===4?'right':'center';context.textBaseline='bottom';context.fillText(labels(i),x,h-3);}
+      if(labels){context.fillStyle='#65735f';context.textAlign=i===0?'left':i===4?'right':'center';context.textBaseline='bottom';context.fillText(labels(i),x,h-3);}
     }
     return {left,right,top,bottom};
   }

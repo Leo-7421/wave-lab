@@ -40,7 +40,7 @@ function stretch(samples, factor) {
   if (process.env.WAVE_LAB_BROWSER) launchOptions.channel = process.env.WAVE_LAB_BROWSER;
   const browser = await chromium.launch(launchOptions);
   try {
-    const context = await browser.newContext({permissions:['microphone'], viewport:{width:1440,height:1100}});
+    const context = await browser.newContext({permissions:['microphone'], viewport:{width:390,height:844}});
     const page = await context.newPage();
     const errors = [];
     page.on('pageerror', error => errors.push(error.message));
@@ -53,6 +53,7 @@ function stretch(samples, factor) {
     await page.waitForTimeout(7000);
     await page.locator('#mic-receive-stop').click();
     await page.waitForFunction(() => document.querySelector('#receive-panel').dataset.state === 'success');
+    await page.waitForFunction(() => document.querySelector('#receive-panel').getBoundingClientRect().top < 120);
     assert.equal(await page.locator('#received-text').innerText(), text);
     assert.match(await page.locator('#receive-meta').innerText(), /CRC/);
     assert.match(await page.locator('#receive-meta').innerText(), /时钟校正/);

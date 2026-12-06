@@ -21,12 +21,12 @@
       const w = rect.width, h = rect.height, left = 29, right = w - 12, top = 10, bottom = h - 26;
       const mid = (top + bottom) / 2, scale = (bottom - top) / 2;
       context.clearRect(0, 0, w, h);
-      context.lineWidth = 1; context.font = '9px Consolas, monospace';
+      context.lineWidth = 1; context.font = (root.innerWidth <= 620 ? '10px' : '9px') + ' Consolas, monospace';
       context.textAlign = 'right'; context.textBaseline = 'middle';
       for (const value of [-1, 0, 1]) {
         const y = mid - value * scale;
         context.strokeStyle = value ? '#edf1e7' : '#dfe7d6'; context.beginPath(); context.moveTo(left,y); context.lineTo(right,y); context.stroke();
-        context.fillStyle = '#9ca88f'; context.fillText(String(value), left - 9, y);
+        context.fillStyle = '#65735f'; context.fillText(String(value), left - 9, y);
       }
       const begin = audio && detail ? Math.round(audio.sampleRate * 0.12) : 0;
       const finish = !audio ? 0 : detail ? Math.min(audio.samples.length, begin + Math.round(audio.sampleRate * 0.04)) : audio.samples.length;
@@ -35,7 +35,7 @@
         const x = left + (right - left) * i / 5;
         context.strokeStyle = '#edf1e7'; context.beginPath(); context.moveTo(x,top); context.lineTo(x,bottom); context.stroke();
         context.textAlign = i === 0 ? 'left' : i === 5 ? 'right' : 'center';
-        context.fillStyle = '#9ca88f';
+        context.fillStyle = '#65735f';
         const label = !audio ? '' : detail ? (duration * 1000 * i / 5).toFixed(0) + ' ms' : (duration * i / 5).toFixed(2) + ' s';
         context.fillText(label, x, h - 8);
       }

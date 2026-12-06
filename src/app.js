@@ -74,6 +74,11 @@
     $('mic-status').textContent = text;
     $('mic-status').className = 'status-text' + (state === 'error' ? ' error' : state === 'success' ? ' success' : '');
   }
+  function revealMobileReceiveResult() {
+    if (window.matchMedia('(max-width: 620px)').matches) {
+      $('receive-panel').scrollIntoView({behavior:'smooth', block:'start'});
+    }
+  }
   function micControls() {
     const enabled = Boolean(captureSession && captureSession.enabled);
     $('mic-enable').hidden = enabled;
@@ -205,6 +210,7 @@
       setReceiveState('success');
       $('receive-status').textContent = identical ? '真实麦克风回环成功：恢复文本与发送文本逐字节一致。' : '消息已通过 CRC，但与当前发送文本不同；请确认期间未更改消息。';
       setMicStatus(identical ? '回环成功。结果来自麦克风捕获的 PCM 样本。' : '收到有效帧，但发送和接收文本不同。', identical ? 'success' : 'error');
+      revealMobileReceiveResult();
     } catch (error) {
       if (captureSession !== session) return;
       let message = loopbackFailureMessage(error, null);
@@ -288,6 +294,7 @@
       setReceiveState('success');
       $('receive-status').textContent = '双设备声学接收成功。结果来自本机麦克风捕获的 PCM 样本。';
       setMicStatus('消息已完整解码。可以在接收结果中核对文本、CRC 和时钟校正量。','success');
+      revealMobileReceiveResult();
     } catch (error) {
       receivedText = '';
       $('received-text').textContent = '';

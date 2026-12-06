@@ -60,6 +60,20 @@ const { chromium } = require(process.env.WAVE_LAB_PLAYWRIGHT || 'playwright');
     await page.setViewportSize({width:390,height:844});
     await page.screenshot({path:path.join(output, 'mobile.png'), fullPage:true});
     assert.equal(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), true);
+    assert.equal(await page.locator('#mobile-quicknav').isVisible(), true);
+    for (const target of ['#sender-panel','#receive-panel','#loopback-panel','#signal-panel']) {
+      assert.equal(await page.locator('#mobile-quicknav a[href="' + target + '"]').isVisible(), true);
+    }
+    const navTargets = await page.locator('#mobile-quicknav a').evaluateAll(links => links.map(link => link.getAttribute('href')));
+    assert.deepEqual(navTargets, ['#sender-panel','#receive-panel','#loopback-panel','#signal-panel']);
+    const navHeights = await page.locator('#mobile-quicknav a').evaluateAll(links => links.map(link => link.getBoundingClientRect().height));
+    assert.ok(navHeights.every(height => height >= 44));
+    assert.ok(await page.locator('#mic-receive-start').evaluate(element => element.getBoundingClientRect().height >= 44));
+    assert.ok(await page.locator('.mic-settings').evaluate(element => parseFloat(getComputedStyle(element).fontSize) >= 11));
+    await page.locator('#mobile-quicknav a[href="#loopback-panel"]').click();
+    await page.waitForFunction(() => document.querySelector('#loopback-panel').getBoundingClientRect().top < 120);
+    await page.evaluate(() => window.scrollTo(0,0));
+    await page.screenshot({path:path.join(output, 'mobile.png'), fullPage:true});
     assert.deepEqual(errors, []);
     assert.deepEqual(remote, []);
     console.log('PASS: local browser generate/download/import, source independence, error clearing, UTF-8 limits, round-trip, native audio loading, drag-and-drop, responsive width, no page errors or external requests.');
