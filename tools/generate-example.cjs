@@ -1,0 +1,11 @@
+const fs = require('node:fs');
+const path = require('node:path');
+const M = require('../src/modem.js');
+const W = require('../src/wav.js');
+const text = '你好，世界！这是我的第一条声学消息。';
+const audio = M.encode(text);
+const target = path.join(__dirname, '../examples/hello-wave-lab.wav');
+fs.mkdirSync(path.dirname(target), {recursive:true});
+const wav = W.encode(audio.samples, audio.sampleRate);
+fs.writeFileSync(target, Buffer.from(wav));
+console.log(JSON.stringify({file:target,text,byteLength:audio.byteLength,duration:audio.duration,crc:audio.crc}));
