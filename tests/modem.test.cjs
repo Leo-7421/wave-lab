@@ -10,6 +10,17 @@ function noise(length) {
   let state = 0x12345678;
   return Float32Array.from({length}, () => {state ^= state << 13; state ^= state >>> 17; state ^= state << 5; return ((state >>> 0) / 4294967296 - 0.5) * 0.2;});
 }
+function stretch(samples, factor) {
+  const output = new Float32Array(Math.round(samples.length * factor));
+  for (let i = 0; i < output.length; i++) {
+    const position = i / factor;
+    const left = Math.floor(position);
+    const right = Math.min(samples.length - 1, left + 1);
+    const fraction = position - left;
+    output[i] = samples[left] * (1 - fraction) + samples[right] * fraction;
+  }
+  return output;
+}
 test('recovers actual PCM audio for Chinese, emoji, multiline and maximum-size payloads', () => {
   for (const text of ['你好，世界！🌊', 'Wave Lab\n声学通信', 'A'.repeat(256)]) {
     const a = audio(text); const result=M.decode(a.samples, a.sampleRate); assert.equal(result.text, text); assert.ok(result.syncScore >= 0.82 && result.syncScore <= 1);
@@ -24,6 +35,22 @@ test('locates a frame after arbitrary leading silence, with attenuation and pola
 test('recovers a phase-shifted 44.1 kHz fixture made by independent Python code', () => {
   const a = W.decode(fs.readFileSync(path.join(__dirname, 'fixtures/independent.wav')));
   assert.equal(M.decode(a.samples, a.sampleRate).text, '独立验证 🌊');
+});
+test('recovers a long message across positive and negative 0.5% sample-clock mismatch', () => {
+  const text = '跨设备时钟偏差 🌊'.repeat(6);
+  const encoded = M.encode(text);
+  for (const factor of [0.995, 1.005]) {
+    const captured = stretch(encoded.samples, factor);
+    const result = M.decode(captured, encoded.sampleRate);
+    assert.equal(result.text, text);
+    assert.ok(Math.abs(result.sampleRateCorrectionPercent - (factor - 1) * 100) <= 0.05);
+  }
+});
+test('recovers messages at the limits of the supported one-percent clock search', () => {
+  const encoded = M.encode('时钟搜索边界');
+  for (const factor of [0.99, 1.01]) {
+    assert.equal(M.decode(stretch(encoded.samples, factor), encoded.sampleRate).text, '时钟搜索边界');
+  }
 });
 test('moderate deterministic additive noise does not change the verified message', () => {
   const a = audio('有噪声也要核对'); const n = noise(a.samples.length);

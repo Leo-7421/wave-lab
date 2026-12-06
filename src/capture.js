@@ -162,7 +162,11 @@
       }
       const buffer = new CaptureBuffer(sampleRate, maxSeconds);
       const run = {id:++runSequence, buffer, firstBlock:deferred(), flush:deferred(), ended:deferred(), failed:deferred(), stopSent:false, sourceNode:null, gainNode:null};
-      run.fail = error => run.failed.reject(error instanceof Error ? error : new Error(String(error)));
+      run.fail = error => {
+        if (run.error) return;
+        run.error = error instanceof Error ? error : new Error(String(error));
+        run.failed.reject(run.error);
+      };
       activeRun = run;
       const onMessage = event => {
         if (activeRun !== run) return;
@@ -218,6 +222,74 @@
       }
     }
 
+    async function startRecording(options = {}) {
+      if (disposed) throw new Error('麦克风会话已关闭，请重新启用。');
+      if (activeRun) throw new Error('麦克风采集正在进行。');
+      const maxSeconds = options.maxSeconds === undefined ? MAX_CAPTURE_SECONDS : options.maxSeconds;
+      if (!Number.isFinite(maxSeconds) || maxSeconds <= 0 || maxSeconds > MAX_CAPTURE_SECONDS) {
+        throw new Error('录音时长上限必须大于 0 且不超过 15 秒。');
+      }
+      if (context.state !== 'running') {
+        try { await context.resume(); }
+        catch (_) { throw new Error('AudioContext 无法启动。请保持页面在前台并重新点击接收。'); }
+      }
+
+      const run = {id:++runSequence, buffer:new CaptureBuffer(sampleRate, maxSeconds), firstBlock:deferred(), flush:deferred(), failed:deferred(), stopSent:false, error:null, stopped:false};
+      run.fail = error => {
+        if (run.error) return;
+        run.error = error instanceof Error ? error : new Error(String(error));
+        run.failed.reject(run.error);
+      };
+      activeRun = run;
+      worklet.port.onmessage = event => {
+        if (activeRun !== run) return;
+        const data = event.data || {};
+        try {
+          if (data.type === 'pcm') {
+            run.buffer.append(new Float32Array(data.samples));
+            run.firstBlock.resolve();
+          } else if (data.type === 'flush-complete') {
+            run.flush.resolve();
+          } else if (data.type === 'capture-error') {
+            run.fail(new Error(data.message || '麦克风采集失败。'));
+          }
+        } catch (error) { run.fail(error); }
+      };
+      worklet.port.postMessage({type:'capture-start'});
+      try {
+        await Promise.race([run.firstBlock.promise, run.failed.promise, delay(3000).then(() => {throw new Error('麦克风没有返回 PCM 样本，请检查输入设备。');})]);
+      } catch (error) {
+        await stopRun(run);
+        run.buffer.dispose();
+        worklet.port.onmessage = null;
+        if (activeRun === run) activeRun = null;
+        throw friendlyError(error);
+      }
+
+      async function stop() {
+        if (run.stopped) throw new Error('麦克风采集已经停止。');
+        run.stopped = true;
+        await stopRun(run);
+        if (run.error) throw friendlyError(run.error);
+        const samples = run.buffer.toFloat32Array();
+        run.buffer.dispose();
+        worklet.port.onmessage = null;
+        if (activeRun === run) activeRun = null;
+        return {samples, sampleRate, duration:samples.length / sampleRate, trackSettings:{...trackSettings}};
+      }
+
+      async function cancel() {
+        if (run.stopped) return;
+        run.stopped = true;
+        await stopRun(run);
+        run.buffer.dispose();
+        worklet.port.onmessage = null;
+        if (activeRun === run) activeRun = null;
+      }
+
+      return Object.freeze({stop, cancel, failure:run.failed.promise.then(() => null, error => friendlyError(error))});
+    }
+
     async function dispose() {
       if (disposed) return;
       disposed = true;
@@ -238,6 +310,7 @@
       trackSettings:Object.freeze({...trackSettings}),
       contextSampleRate:sampleRate,
       runLoopback,
+      startRecording,
       dispose
     });
   }

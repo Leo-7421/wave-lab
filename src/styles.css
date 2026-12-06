@@ -1266,3 +1266,5 @@ footer p {
 .capture-download[hidden] {
   display: none;
 }
+
+.mic-actions #mic-receive-start{min-width:150px}.mic-actions #mic-receive-stop{min-width:150px}.loopback-panel[data-state=busy] #mic-receive-stop{opacity:.7}

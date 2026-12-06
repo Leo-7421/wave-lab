@@ -109,6 +109,42 @@ test('a single run starts capture, plays audio, returns Float32 PCM at context r
   await session.dispose();
   assert.equal(env.track.stopped,1);
 });
+test('independent recording starts capture and returns PCM only when the user stops it', async () => {
+  const env=makePlatform({contextRate:44100,trackRate:48000});
+  const session=await requestPermission(env.deps);
+  const recording=await session.startRecording({maxSeconds:2});
+  assert.deepEqual(env.calls.filter(c=>typeof c==='string').slice(-1),['capture-start']);
+  const capture=await recording.stop();
+  assert.equal(capture.sampleRate,44100);
+  assert.equal(capture.trackSettings.sampleRate,48000);
+  assert.deepEqual(capture.samples,Float32Array.from([0.25,0.5,-0.25]));
+  assert.deepEqual(env.calls.filter(c=>typeof c==='string').slice(-2),['capture-start','capture-stop']);
+  await session.dispose();
+  assert.equal(env.track.stopped,1);
+});
+test('canceling an independent recording releases its PCM buffer and allows another capture', async () => {
+  const env=makePlatform();
+  const session=await requestPermission(env.deps);
+  const recording=await session.startRecording({maxSeconds:2});
+  await recording.cancel();
+  const next=await session.startRecording({maxSeconds:2});
+  const result=await next.stop();
+  assert.deepEqual(result.samples,Float32Array.from([0.25,0.5,-0.25]));
+  await session.dispose();
+});
+test('stopping the microphone session during independent recording rejects the pending stop', async () => {
+  const env=makePlatform();
+  const session=await requestPermission(env.deps);
+  const recording=await session.startRecording({maxSeconds:2});
+  const pending=recording.stop();
+  await session.dispose();
+  await assert.rejects(pending,/麦克风已关闭/);
+});
+test('independent microphone recording enforces the documented 15-second bound', async () => {
+  const session=await requestPermission(makePlatform().deps);
+  await assert.rejects(session.startRecording({maxSeconds:16}),/不超过 15 秒/);
+  await session.dispose();
+});
 test('failed playback clears the test buffer while the user-enabled microphone session remains disposable', async () => {
   const env=makePlatform({playbackFails:true});
   const session=await requestPermission(env.deps);

@@ -27,5 +27,5 @@
 
 - Follow-up physical-device checks on localhost showed two successful normal-volume attempts and one CRC failure across three normal-volume attempts. Muting the speaker produced the expected no-sync result; restoring volume succeeded again.
 - 后续 localhost 真实设备测试中，正常音量回环 3 次有 2 次成功、1 次 CRC 失败。扬声器静音时出现预期的未找到同步，恢复音量后再次成功。
-- The muted-speaker capture was imported back into the localhost app and reproduced the expected no-sync result without browser errors. The GitHub Actions gate remains unverified until this update is pushed.
-- 静音扬声器时导出的捕获 WAV 已重新导入 localhost 页面，并复现预期的“未找到同步”结果，浏览器无异常。GitHub Actions 门禁需推送更新后验证。
+- The muted-speaker capture was imported back into the localhost app and reproduced the expected no-sync result without browser errors. GitHub Actions tests and Pages deployment passed after publication.
+- 静音扬声器时导出的捕获 WAV 已重新导入 localhost 页面，并复现预期的“未找到同步”结果，浏览器无异常。发布后的 GitHub Actions 测试和 Pages 部署均已通过。

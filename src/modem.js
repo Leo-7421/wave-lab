@@ -9,6 +9,8 @@
   const TONES = Object.freeze([1200, 2200]);
   const GUARD_SECONDS = 0.12;
   const SYNC_THRESHOLD = 0.82;
+  const CLOCK_SEARCH_RANGE = 0.01;
+  const CLOCK_SEARCH_STEP = 0.0005;
   const PREFIX = Uint8Array.from([0xaa, 0xaa, 0xaa, 0xaa, 0xd3, 0x91, 0x5a, 0xc7, 0x2e, 0xb4, 0x68, 0x0f]);
   function toBits(bytes) {
     const bits = new Uint8Array(bytes.length * 8);
@@ -34,15 +36,47 @@
       byteLength: result.byteLength, crc: result.crc };
   }
   function decode(samples, sampleRate) {
+    if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 96000) throw new Error('采样率需在 8000–96000 Hz 之间。');
+    if (!samples || samples.length > sampleRate * 30) throw new Error('音频不能超过 30 秒。');
+    for (let i = 0; i < samples.length; i++) if (!Number.isFinite(samples[i])) throw new Error('音频包含无效的样本数值。');
+    try {
+      return { ...decodeAtSampleRate(samples, sampleRate), sampleRateCorrectionPercent: 0 };
+    } catch (initialError) {
+      let bestError = initialError;
+      let bestScore = Number.isFinite(initialError.bestSyncScore) ? initialError.bestSyncScore : -Infinity;
+      let bestDecode = null;
+      for (let offset = -CLOCK_SEARCH_RANGE; offset <= CLOCK_SEARCH_RANGE; offset += CLOCK_SEARCH_STEP) {
+        if (Math.abs(offset) < CLOCK_SEARCH_STEP / 2) continue;
+        const candidateRate = sampleRate * (1 + offset);
+        if (candidateRate < 8000 || candidateRate > 96000) continue;
+        try {
+          const decoded = decodeAtSampleRate(samples, candidateRate);
+          const candidate = {
+            ...decoded,
+            startSeconds: decoded.startSeconds * candidateRate / sampleRate,
+            sampleRateCorrectionPercent: offset * 100
+          };
+          if (!bestDecode || candidate.syncScore > bestDecode.syncScore ||
+              (candidate.syncScore === bestDecode.syncScore && Math.abs(offset) < Math.abs(bestDecode.sampleRateCorrectionPercent / 100))) {
+            bestDecode = candidate;
+          }
+        } catch (error) {
+          const score = Number.isFinite(error.bestSyncScore) ? error.bestSyncScore : -Infinity;
+          if (score > bestScore) { bestError = error; bestScore = score; }
+        }
+      }
+      if (bestDecode) return bestDecode;
+      throw bestError;
+    }
+  }
+  function decodeAtSampleRate(samples, sampleRate) {
     const decodeError = (message, code, bestSyncScore = null) => {
       const error = new Error(message);
       error.code = code;
       if (Number.isFinite(bestSyncScore)) error.bestSyncScore = bestSyncScore;
       return error;
     };
-    if (!Number.isInteger(sampleRate) || sampleRate < 8000 || sampleRate > 96000) throw new Error('采样率需在 8000–96000 Hz 之间。');
-    if (!samples || samples.length > sampleRate * 30) throw new Error('音频不能超过 30 秒。');
-    for (let i = 0; i < samples.length; i++) if (!Number.isFinite(samples[i])) throw new Error('音频包含无效的样本数值。');
+    if (!Number.isFinite(sampleRate) || sampleRate < 8000 || sampleRate > 96000) throw new Error('采样率需在 8000–96000 Hz 之间。');
     const sps = sampleRate / BIT_RATE;
     const phases = 8;
     const hops = Math.max(0, Math.floor((samples.length - Math.ceil(sps)) / (sps / phases)) + 1);

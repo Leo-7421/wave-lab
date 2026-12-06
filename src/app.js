@@ -10,6 +10,8 @@
   let receivedText = '';
   let captureSession = null;
   let captureObjectUrl = null;
+  let microphoneRecording = null;
+  let recordingTimer = null;
   let micBusy = false;
   const pauseForPaint = () => new Promise(resolve => requestAnimationFrame(() => setTimeout(resolve, 0)));
   function updateInput() {
@@ -77,9 +79,13 @@
     $('mic-enable').hidden = enabled;
     $('mic-enable').disabled = micBusy;
     $('mic-disable').hidden = !enabled;
-    const taskBusy = micBusy || receiving;
+    const taskBusy = micBusy || receiving || Boolean(microphoneRecording);
     $('mic-disable').disabled = taskBusy && !captureSession;
+    const recording = Boolean(microphoneRecording);
     $('mic-test').disabled = !enabled || taskBusy || generating || !transmission;
+    $('mic-receive-start').disabled = !enabled || taskBusy || generating;
+    $('mic-receive-stop').hidden = !recording;
+    $('mic-receive-stop').disabled = !recording || micBusy;
     const text = $('message').value;
     const validMessage = text.trim().length > 0 && encoder.encode(text).length <= WLProtocol.MAX_BYTES;
     $('generate').disabled = generating || taskBusy || !validMessage;
@@ -141,6 +147,9 @@
       captureSession = await WLCapture.requestPermission({onEnded:() => {
         captureSession = null;
         micBusy = false;
+        microphoneRecording = null;
+        if (recordingTimer !== null) clearTimeout(recordingTimer);
+        recordingTimer = null;
         clearCaptureDiagnostics();
         micControls();
         setMicStatus('麦克风连接已中断，请重新启用。', 'error');
@@ -155,13 +164,17 @@
     if (micBusy && !captureSession) return;
     micBusy = true; micControls();
     const current = captureSession; captureSession = null;
+    if (recordingTimer !== null) clearTimeout(recordingTimer);
+    recordingTimer = null;
+    const recording = microphoneRecording; microphoneRecording = null;
+    if (recording) await recording.cancel();
     clearCaptureDiagnostics();
     if (current) await current.dispose();
     setMicStatus('麦克风已关闭。本机录音数据已清除。','idle');
     micBusy = false; micControls();
   }
   async function runLoopback() {
-    if (!captureSession || !captureSession.enabled || !transmission || micBusy || generating || receiving) return;
+    if (!captureSession || !captureSession.enabled || !transmission || micBusy || generating || receiving || microphoneRecording) return;
     const session = captureSession;
     micBusy = true;
     clearCaptureDiagnostics();
@@ -182,9 +195,12 @@
       const txBytes = encoder.encode(transmission.original);
       const rxBytes = encoder.encode(decoded.text);
       const identical = txBytes.length === rxBytes.length && txBytes.every((byte,i)=>byte===rxBytes[i]);
+      const clockCorrection = Math.abs(decoded.sampleRateCorrectionPercent || 0) >= 0.025
+        ? ' · 时钟校正 ' + (decoded.sampleRateCorrectionPercent > 0 ? '+' : '') + decoded.sampleRateCorrectionPercent.toFixed(2) + '%'
+        : '';
       receivedText = decoded.text;
       $('received-text').textContent = decoded.text;
-      $('receive-meta').textContent = decoded.byteLength + ' bytes · CRC ' + decoded.crc + ' · 捕获 ' + (capture.sampleRate/1000).toFixed(1) + ' kHz · 同步 ' + (decoded.syncScore*100).toFixed(1) + '%';
+      $('receive-meta').textContent = decoded.byteLength + ' bytes · CRC ' + decoded.crc + ' · 捕获 ' + (capture.sampleRate/1000).toFixed(1) + ' kHz · 同步 ' + (decoded.syncScore*100).toFixed(1) + '%' + clockCorrection;
       $('receive-result').hidden = false;
       setReceiveState('success');
       $('receive-status').textContent = identical ? '真实麦克风回环成功：恢复文本与发送文本逐字节一致。' : '消息已通过 CRC，但与当前发送文本不同；请确认期间未更改消息。';
@@ -207,9 +223,96 @@
       if (captureSession === session) { micBusy = false; micControls(); }
     }
   }
+  async function startMicrophoneReceive() {
+    if (!captureSession || !captureSession.enabled || micBusy || receiving || microphoneRecording) return;
+    const session = captureSession;
+    micBusy = true;
+    clearCaptureDiagnostics();
+    receivedText = '';
+    $('received-text').textContent = '';
+    $('receive-meta').textContent = '';
+    $('receive-result').hidden = true;
+    setReceiveState('idle');
+    $('receive-status').textContent = '';
+    setMicStatus('正在启动麦克风接收…','busy');
+    micControls();
+    try {
+      const controller = await session.startRecording({maxSeconds:15});
+      if (captureSession !== session) { await controller.cancel(); return; }
+      microphoneRecording = controller;
+      setMicStatus('正在监听。请在另一台设备播放消息，播放结束后点击「停止并解码」。','success');
+      recordingTimer = setTimeout(() => { void stopMicrophoneReceive(true); }, 14500);
+      controller.failure.then(error => {
+        if (!error || microphoneRecording !== controller) return;
+        microphoneRecording = null;
+        micBusy = true;
+        if (recordingTimer !== null) clearTimeout(recordingTimer);
+        recordingTimer = null;
+        micControls();
+        void controller.cancel().finally(() => {
+          micBusy = false;
+          if (captureSession === session) setMicStatus(error.message + ' 请重新开始接收。','error');
+          micControls();
+        });
+      });
+    } catch (error) {
+      setMicStatus(error.message || '启动麦克风接收失败。','error');
+    } finally {
+      micBusy = false;
+      micControls();
+    }
+  }
+  async function stopMicrophoneReceive(timedOut = false) {
+    const controller = microphoneRecording;
+    const session = captureSession;
+    if (!controller || !session || micBusy) return;
+    microphoneRecording = null;
+    if (recordingTimer !== null) clearTimeout(recordingTimer);
+    recordingTimer = null;
+    micBusy = true;
+    micControls();
+    setMicStatus(timedOut ? '接收时限已到，正在解码已捕获的数据…' : '正在停止采集并解码…','busy');
+    let captured = null;
+    try {
+      captured = await controller.stop();
+      const decoded = WLModem.decode(captured.samples, captured.sampleRate);
+      const diag = WLModem.diagnose(captured.samples, captured.sampleRate, decoded);
+      showCaptureDiagnostics(captured, diag);
+      const correction = Math.abs(decoded.sampleRateCorrectionPercent || 0) >= 0.025
+        ? ' · 时钟校正 ' + (decoded.sampleRateCorrectionPercent > 0 ? '+' : '') + decoded.sampleRateCorrectionPercent.toFixed(2) + '%'
+        : '';
+      receivedText = decoded.text;
+      $('received-text').textContent = decoded.text;
+      $('receive-meta').textContent = decoded.byteLength + ' bytes · CRC ' + decoded.crc + ' · 捕获 ' + (captured.sampleRate / 1000).toFixed(1) + ' kHz · 同步 ' + (decoded.syncScore * 100).toFixed(1) + '%' + correction;
+      $('receive-result').hidden = false;
+      setReceiveState('success');
+      $('receive-status').textContent = '双设备声学接收成功。结果来自本机麦克风捕获的 PCM 样本。';
+      setMicStatus('消息已完整解码。可以在接收结果中核对文本、CRC 和时钟校正量。','success');
+    } catch (error) {
+      receivedText = '';
+      $('received-text').textContent = '';
+      $('receive-meta').textContent = '';
+      $('receive-result').hidden = true;
+      setReceiveState('idle');
+      const message = loopbackFailureMessage(error, null);
+      if (captured?.samples.length) {
+        const diag = WLModem.diagnose(captured.samples, captured.sampleRate);
+        showCaptureDiagnostics(captured, diag);
+        prepareCaptureDownload(captured);
+        setMicStatus(loopbackFailureMessage(error, diag),'error');
+      } else {
+        setMicStatus(message,'error');
+      }
+    } finally {
+      micBusy = false;
+      micControls();
+    }
+  }
   $('mic-enable').addEventListener('click', enableMic);
   $('mic-disable').addEventListener('click', disableMic);
   $('mic-test').addEventListener('click', runLoopback);
+  $('mic-receive-start').addEventListener('click', startMicrophoneReceive);
+  $('mic-receive-stop').addEventListener('click', () => stopMicrophoneReceive(false));
   $('playback-volume').addEventListener('input', () => { $('playback-volume-value').textContent = Math.round(Number($('playback-volume').value)*100) + '%'; });
   window.addEventListener('pagehide', event => {
     if (captureSession) void disableMic();
@@ -239,7 +342,10 @@
       const result = WLModem.decode(audio.samples, audio.sampleRate);
       receivedText = result.text;
       $('received-text').textContent = result.text;
-      $('receive-meta').textContent = result.byteLength + ' bytes · CRC ' + result.crc + ' · ' + (audio.sampleRate / 1000) + ' kHz';
+      const clockCorrection = Math.abs(result.sampleRateCorrectionPercent || 0) >= 0.025
+        ? ' · 时钟校正 ' + (result.sampleRateCorrectionPercent > 0 ? '+' : '') + result.sampleRateCorrectionPercent.toFixed(2) + '%'
+        : '';
+      $('receive-meta').textContent = result.byteLength + ' bytes · CRC ' + result.crc + ' · ' + (audio.sampleRate / 1000) + ' kHz' + clockCorrection;
       $('receive-result').hidden = false;
       $('receive-status').textContent = '已接收 ' + filename + ' · ' + audio.duration.toFixed(2) + ' s';
       setReceiveState('success');
